@@ -7,9 +7,12 @@ on:
 
 # The reusable workflow creates release tags/assets and publishes the plug-in package.
 # Declare these permissions explicitly so the fork does not depend on repository defaults.
+# id-token: write is for the shared build's release-metadata job; GitHub checks it before the run
+# starts, so without it the whole run fails to start.
 permissions:
   contents: write
   packages: write
+  id-token: write
 
 jobs:
   # getVersion creates the tag and release, so it waits for the tests: a failing test means no new
