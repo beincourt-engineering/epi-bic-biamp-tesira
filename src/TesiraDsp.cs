@@ -155,6 +155,17 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
         }
         public bool WatchdogSuspend { get; private set; }
 
+        // Resubscribes asked for by the watchdog: never a second while one runs, and slower when checks keep failing.
+        private readonly object resubscribeLock = new object();
+        private readonly ResubscribeBackoff resubscribeBackoff = new ResubscribeBackoff();
+        private System.Timers.Timer pendingResubscribeTimer;
+        private bool subscriptionRunning;
+        private DateTime subscriptionStartedUtc;
+
+        // A subscription pass that never reported finishing (the connection dropped part way) stops counting as
+        // running after this long, so it cannot block watchdog resubscribes for good.
+        private static readonly TimeSpan SubscriptionRunningLimit = TimeSpan.FromMinutes(10);
+
         private readonly DeviceConfig dc;
 
         public bool ShowHexResponse { get; set; }
@@ -227,7 +238,7 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
             };
             PortGather.LineReceived += Port_LineReceived;
 
-            CommunicationMonitor = new GenericCommunicationMonitor(this, Communication, 20000, 120000, 300000, () => CommandQueue.EnqueueCommand("SESSION set verbose false", priority: (int)CommandPriority.Low));
+            CommunicationMonitor = new GenericCommunicationMonitor(this, Communication, 20000, 120000, 300000, PollCommunication);
 
             ControlPointList = new List<ISubscribedComponent>();
 
@@ -261,6 +272,23 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
             CreateDspObjects();
         }
 
+        /// <summary>
+        /// The communication monitor's keep-alive. Skipped while the DSP is already replying to queued commands:
+        /// those replies keep the monitor online, and a poll would only add to a slow queue.
+        /// </summary>
+        private void PollCommunication()
+        {
+            if (CommandQueue.RepliedWithin(KeepAliveSkipWindow))
+            {
+                this.LogVerbose("Keep-alive skipped: the DSP replied within the last {seconds}s", KeepAliveSkipWindow.TotalSeconds);
+                return;
+            }
+
+            CommandQueue.EnqueueCommand("SESSION set verbose false", priority: (int)CommandPriority.Low);
+        }
+
+        private static readonly TimeSpan KeepAliveSkipWindow = TimeSpan.FromSeconds(15);
+
         private void CheckSerialSendStatus()
         {
             if (isSerialComm) this.LogVerbose("CheckSerialSendStatus");
@@ -291,6 +319,12 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
         private void StartSubscriptionThread()
         {
             StopSubscriptionThread();
+
+            lock (resubscribeLock)
+            {
+                subscriptionRunning = true;
+                subscriptionStartedUtc = DateTime.UtcNow;
+            }
 
             subscriptionCancellationSource = new CancellationTokenSource();
             var token = subscriptionCancellationSource.Token;
@@ -334,6 +368,13 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
             }
 
             watchDogTimeoutTimer?.Dispose();
+
+            lock (resubscribeLock)
+            {
+                pendingResubscribeTimer?.Dispose();
+                pendingResubscribeTimer = null;
+            }
+
             if (CommunicationMonitor != null)
             {
                 CommunicationMonitor.Stop();
@@ -875,8 +916,15 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
 
                 if (WatchDogSniffer)
                 {
-                    this.LogDebug("Resubscribing all control points.");
-                    Resubscribe();
+                    RequestResubscribeFromWatchdog("the previous check never finished");
+                    return;
+                }
+
+                // Commands are still waiting: the check's subscribes would queue behind them and miss the
+                // 5 s answer window, which reads as a failure. Check at the next interval instead.
+                if (CommandQueue.Count > 0)
+                {
+                    this.LogDebug("Watchdog postponed - {count} commands are waiting in the queue.", CommandQueue.Count);
                     return;
                 }
 
@@ -947,19 +995,69 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
             {
                 if (WatchDogSniffer)
                 {
-                    this.LogWarning("Watchdog timeout - only received {received}/{expected} responses. Triggering resubscribe.",
+                    this.LogWarning("Watchdog timeout - only received {received}/{expected} responses.",
                         watchDogReceivedResponses, watchDogExpectedResponses);
 
-                    // Clear watchdog state and trigger resubscribe
+                    // Clear watchdog state and ask for a resubscribe
                     WatchDogSniffer = false;
                     watchDogExpectedResponses = 0;
                     watchDogReceivedResponses = 0;
 
-                    // Trigger resubscribe on next watchdog cycle
-                    this.LogDebug("Scheduling resubscribe due to watchdog timeout.");
-                    Resubscribe();
+                    RequestResubscribeFromWatchdog("a check timed out");
                 }
             }
+        }
+
+        /// <summary>
+        /// A watchdog check failed. Resubscribes, unless one is already running or scheduled; after several failures
+        /// in a row the resubscribe waits (see <see cref="ResubscribeBackoff"/>) instead of piling onto a slow queue.
+        /// </summary>
+        private void RequestResubscribeFromWatchdog(string reason)
+        {
+            // Decide under resubscribeLock, act outside it: Resubscribe and StopWatchDog take watchdogLock, and
+            // watchdogLock is always taken before resubscribeLock, never after.
+            TimeSpan delay;
+            lock (resubscribeLock)
+            {
+                if (subscriptionRunning && DateTime.UtcNow - subscriptionStartedUtc < SubscriptionRunningLimit)
+                {
+                    this.LogDebug("Watchdog: {reason}; a resubscribe is already running, so no second one is started.", reason);
+                    return;
+                }
+
+                if (pendingResubscribeTimer != null)
+                {
+                    this.LogDebug("Watchdog: {reason}; a resubscribe is already scheduled.", reason);
+                    return;
+                }
+
+                delay = resubscribeBackoff.Failed();
+
+                if (delay > TimeSpan.Zero)
+                {
+                    this.LogWarning("Watchdog: {reason}. {count} failed checks in a row, so the resubscribe waits {seconds}s.",
+                        reason, resubscribeBackoff.ConsecutiveFailures, delay.TotalSeconds);
+
+                    pendingResubscribeTimer = CreateOneShotTimer(() =>
+                    {
+                        lock (resubscribeLock)
+                        {
+                            pendingResubscribeTimer = null;
+                        }
+                        Resubscribe();
+                    }, delay.TotalMilliseconds);
+                }
+            }
+
+            if (delay <= TimeSpan.Zero)
+            {
+                this.LogWarning("Watchdog: {reason}. Resubscribing.", reason);
+                Resubscribe();
+                return;
+            }
+
+            // No checks while waiting; the watchdog starts again once the resubscribe completes.
+            StopWatchDog();
         }
 
         /// <summary>
@@ -1136,6 +1234,10 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
                                 if (watchDogReceivedResponses >= watchDogExpectedResponses)
                                 {
                                     this.LogDebug("All watchdog responses received. Subscriptions verified.");
+                                    lock (resubscribeLock) // watchdogLock is held: same order as everywhere else
+                                    {
+                                        resubscribeBackoff.Passed();
+                                    }
                                     WatchDogSniffer = false;
                                     watchDogExpectedResponses = 0;
                                     watchDogReceivedResponses = 0;
@@ -1419,6 +1521,11 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
                 control.DoPoll();
             }
 
+            lock (resubscribeLock)
+            {
+                subscriptionRunning = false;
+            }
+
             // Start watchdog only after all subscriptions are complete
             this.LogDebug("All subscriptions complete. Starting watchdog.");
             StartWatchDog();
@@ -1432,6 +1539,13 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
         public void Resubscribe()
         {
             this.LogInformation("Issue Detected with device subscriptions - resubscribing to all controls");
+
+            lock (resubscribeLock)
+            {
+                pendingResubscribeTimer?.Dispose();
+                pendingResubscribeTimer = null;
+            }
+
             StopWatchDog();
             StartSubscriptionThread();
         }

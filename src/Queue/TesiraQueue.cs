@@ -37,6 +37,31 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Queue
         private Timer responseTimer;
 
         /// <summary>
+        /// After a command times out, how long the queue waits for its late reply before sending the next command.
+        /// A reply that arrives in that time is discarded rather than taken as the next command's reply.
+        /// </summary>
+        public static readonly TimeSpan LateReplyHold = TimeSpan.FromSeconds(5);
+
+        private readonly LateReplyGuard lateReplies = new LateReplyGuard(LateReplyHold);
+
+        private Timer holdTimer;
+        private object holdToken;
+
+        private DateTime lastReplyUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// True when the DSP has replied to a queued command within <paramref name="window"/>. Used to skip the
+        /// keep-alive poll while replies are already arriving.
+        /// </summary>
+        public bool RepliedWithin(TimeSpan window)
+        {
+            lock (lockObject)
+            {
+                return DateTime.UtcNow - lastReplyUtc < window;
+            }
+        }
+
+        /// <summary>
         /// Constructor for Tesira Queue
         /// </summary>
         /// <param name="queueSize">Most commands each lane holds (express and normal)</param>
@@ -58,11 +83,34 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Queue
             {
                 Parent.LogVerbose("[HandleResponse] Command Queue {state} in progress.", CommandQueueInProgress ? "is" : "is not");
 
+                var now = DateTime.UtcNow;
+                lastReplyUtc = now;
+
+                // Holding after a timeout: this can only be the timed-out command's late reply.
+                if (lateReplies.TakeLateReply(now))
+                {
+                    Parent.LogInformation("[HandleResponse] Discarded a late reply to a command that had already timed out: '{response}'", Shorten(response));
+
+                    CancelHoldTimer();
+                    CommandQueueInProgress = false;
+
+                    if (!LocalQueue.IsEmpty)
+                        SendNextQueuedCommand();
+                    return;
+                }
+
                 if (lastDequeued?.ControlPoint != null)
                 {
                     Parent.LogVerbose("[HandleResponse] Response Received for parsing: '{response}'. Command: '{outgoingCommand}'", response, lastDequeued.Command);
 
-                    lastDequeued.ControlPoint.ParseGetMessage(lastDequeued.AttributeCode, response);
+                    if (ReplyShape.Fits(lastDequeued.AttributeCode, response))
+                    {
+                        lastDequeued.ControlPoint.ParseGetMessage(lastDequeued.AttributeCode, response);
+                    }
+                    else
+                    {
+                        Parent.LogWarning("[HandleResponse] Reply '{response}' cannot be the answer to '{command}'; not applied", Shorten(response), lastDequeued.Command);
+                    }
                 }
                 else
                 {
@@ -189,15 +237,59 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Queue
                 if (!ReferenceEquals(lastDequeued, sent))
                     return;
 
-                Parent.LogWarning("[ResponseTimeout] No reply to '{command}' within {seconds}s; moving on to the next command", sent.Command, ResponseTimeout.TotalSeconds);
+                Parent.LogWarning("[ResponseTimeout] No reply to '{command}' within {seconds}s; waiting up to {hold}s for a late reply before the next command",
+                    sent.Command, ResponseTimeout.TotalSeconds, LateReplyHold.TotalSeconds);
 
                 lastDequeued = null;
                 CancelResponseTimer();
+
+                // Hold: nothing is sent until the late reply arrives (HandleResponse discards it) or the hold ends.
+                // CommandQueueInProgress stays set so EnqueueCommand does not send in the meantime.
+                lateReplies.CommandTimedOut(DateTime.UtcNow);
+                CommandQueueInProgress = true;
+                StartHoldTimer();
+            }
+        }
+
+        private void StartHoldTimer()
+        {
+            CancelHoldTimer();
+            var token = new object();
+            holdToken = token;
+            holdTimer = new Timer(_ => OnHoldEnded(token), null, LateReplyHold, System.Threading.Timeout.InfiniteTimeSpan);
+        }
+
+        private void CancelHoldTimer()
+        {
+            holdTimer?.Dispose();
+            holdTimer = null;
+            holdToken = null;
+        }
+
+        private void OnHoldEnded(object token)
+        {
+            lock (lockObject)
+            {
+                // Only the current hold: a late reply or a Clear may have ended it as the timer fired.
+                if (!ReferenceEquals(holdToken, token))
+                    return;
+
+                Parent.LogDebug("[ResponseTimeout] No late reply within {hold}s; sending the next command", LateReplyHold.TotalSeconds);
+
+                CancelHoldTimer();
+                lateReplies.EndHold();
                 CommandQueueInProgress = false;
 
                 if (!LocalQueue.IsEmpty)
                     SendNextQueuedCommand();
             }
+        }
+
+        private static string Shorten(string reply)
+        {
+            const int max = 120;
+            if (string.IsNullOrEmpty(reply) || reply.Length <= max) return reply;
+            return reply.Substring(0, max) + "...";
         }
 
         /// <summary>
@@ -211,6 +303,8 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Queue
                 LocalQueue.Clear();
                 lastDequeued = null;
                 CancelResponseTimer();
+                CancelHoldTimer();
+                lateReplies.EndHold();
                 CommandQueueInProgress = false;
             }
         }

@@ -32,5 +32,8 @@
     <Compile Include="..\src\TesiraNicParser.cs" Link="TesiraNicParser.cs" />
     <Compile Include="..\src\TesiraTimelineValues.cs" Link="TesiraTimelineValues.cs" />
     <Compile Include="..\src\Queue\ExpressLaneQueue.cs" Link="ExpressLaneQueue.cs" />
+    <Compile Include="..\src\Queue\LateReplyGuard.cs" Link="LateReplyGuard.cs" />
+    <Compile Include="..\src\Queue\ReplyShape.cs" Link="ReplyShape.cs" />
+    <Compile Include="..\src\Queue\ResubscribeBackoff.cs" Link="ResubscribeBackoff.cs" />
   </ItemGroup>
 </Project>
