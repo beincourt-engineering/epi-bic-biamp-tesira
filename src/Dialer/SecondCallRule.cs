@@ -9,6 +9,9 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
     /// <summary>What pressing Conference does now.</summary>
     public enum EConferenceStep { None, AddCall, Join, Split, Resume }
 
+    /// <summary>What pressing Hold does now, for one call.</summary>
+    public enum EHoldStep { None, Hold, Resume }
+
     /// <summary>What pressing Transfer does now.</summary>
     public enum ETransferStep { None, Start, Complete, Cancel }
 
@@ -21,6 +24,10 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
     public sealed class SecondCallRule
     {
         private bool _targetSeen;
+        private bool _heldSeen;
+
+        /// <summary>Conference was pressed: the call is on hold for a second number, not just put on hold.</summary>
+        public bool AddingCall { get; private set; }
 
         /// <summary>Appearance number of the call being transferred; 0 when no transfer is under way.</summary>
         public int TransferFrom { get; private set; }
@@ -48,8 +55,23 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
             var talking = calls.Values.Count(IsTalking);
             if (talking >= 2) return EConferenceStep.Join;
             if (talking == 0 || calls.Values.All(c => c != ELineCall.Free)) return EConferenceStep.None;
-            return calls.Values.Any(c => c == ELineCall.Held) ? EConferenceStep.Resume : EConferenceStep.AddCall;
+            return AddingCall && calls.Values.Any(c => c == ELineCall.Held) ? EConferenceStep.Resume : EConferenceStep.AddCall;
         }
+
+        /// <summary>What Hold does for a call, from its Tesira call state number. Not offered during a transfer.</summary>
+        public EHoldStep Hold(int state)
+        {
+            if (TransferFrom != 0) return EHoldStep.None;
+            switch (state)
+            {
+                case 13: case 14: case 17: return EHoldStep.Hold;
+                case 15: case 18: return EHoldStep.Resume;
+                default: return EHoldStep.None;
+            }
+        }
+
+        /// <summary>Whether a hook flash can be sent to a call: it is up, and no transfer is under way.</summary>
+        public bool CanFlash(int state) => Hold(state) == EHoldStep.Hold;
 
         /// <param name="calls">Every appearance of the line, by appearance number.</param>
         /// <param name="blind">A blind transfer may be completed while the new number still rings.</param>
@@ -88,6 +110,14 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
         public static int Talking(IDictionary<int, ELineCall> calls) =>
             calls.OrderBy(c => c.Key).Where(c => IsTalking(c.Value)).Select(c => c.Key).FirstOrDefault();
 
+        public void AddingStarted(IDictionary<int, ELineCall> calls)
+        {
+            AddingCall = true;
+            _heldSeen = calls.Values.Any(c => c == ELineCall.Held);
+        }
+
+        public void AddingEnded() => AddingCall = false;
+
         public void TransferStarted(int from)
         {
             TransferFrom = from;
@@ -96,9 +126,17 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
 
         public void TransferEnded() => TransferStarted(0);
 
-        /// <summary>Ends the transfer when the first call has gone, or the new one came and went.</summary>
+        /// <summary>
+        /// Ends the transfer when the first call has gone, or the new one came and went. Ends adding a call when
+        /// the held call is taken back, joined or gone.
+        /// </summary>
         public void Update(IDictionary<int, ELineCall> calls)
         {
+            if (AddingCall)
+            {
+                if (calls.Values.Any(c => c == ELineCall.Held)) _heldSeen = true;
+                else if (_heldSeen || calls.Values.All(c => c == ELineCall.Free)) AddingEnded();
+            }
             if (TransferFrom == 0) return;
             var target = Target(calls);
             if (!calls.TryGetValue(TransferFrom, out var from) || from == ELineCall.Free || (_targetSeen && target == 0))

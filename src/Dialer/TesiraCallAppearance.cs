@@ -549,8 +549,11 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 _line.LogDebug("Flash ignored - line {line} is a VoIP line", _line.LineNumber);
                 return;
             }
-            _line.SendFullCommand(null, "flash", null, 1, AppearanceNumber);
+            SendFlash();
         }
+
+        /// <summary>Sends the hook flash on any line type; Tesira lists it for VoIP call appearances too.</summary>
+        internal void SendFlash() => _line.SendFullCommand(null, "flash", null, 1, AppearanceNumber);
 
         /// <summary>
         /// Sends a DTMF digit on this appearance's line. DTMF is a line-level command on the Tesira

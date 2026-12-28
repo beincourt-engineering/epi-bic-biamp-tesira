@@ -633,7 +633,7 @@ In the provided example config object, given a base object key of ```dsp-1```, t
 **callAppearances** - VoIP only. The calls the line can hold at once, by appearance number, e.g. `{ "1": { "label": "Call 1" }, "2": { "label": "Call 2" } }`. Two or more give the panel its **Conference** and **Transfer** buttons; without it the line has one call and neither is shown.
 **blindTransfer** - VoIP only. *true* hands a transferred call over without waiting for the new party to answer. Default *false*: Transfer is pressed again once they have.
 
-**Conference** holds the call, takes a second number, then joins the two calls (`lconf`), and splits them again (`leaveConf`). **Transfer** uses the Tesira feature keys on the controlStatus block (`featureKey <line> <appearance> FEATURE_KEY_CONSULTATIVE_TRANSFER`). Both work within one phone line.
+**Conference** holds the call, takes a second number, then joins the two calls (`lconf`), and splits them again (`leaveConf`). **Transfer** uses the Tesira feature keys on the controlStatus block (`featureKey <line> <appearance> FEATURE_KEY_CONSULTATIVE_TRANSFER`). Both work within one phone line. **Hold** and **Flash** act on the chosen call; taking a call off hold puts another call that is up on hold.
 
 ***
 

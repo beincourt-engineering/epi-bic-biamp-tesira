@@ -380,11 +380,49 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
             this.LogInformation("Conference pressed on line {line}: {step}", LineNumber, step);
             switch (step)
             {
-                case EConferenceStep.AddCall: call?.HoldCall(); break;
-                case EConferenceStep.Resume: call?.ResumeCall(); break;
+                case EConferenceStep.AddCall:
+                    _secondCall.AddingStarted(LineCalls());
+                    if (call != null && HoldStepOf(call) == EHoldStep.Hold) call.HoldCall();
+                    break;
+                case EConferenceStep.Resume:
+                    _secondCall.AddingEnded();
+                    call?.ResumeCall();
+                    break;
                 case EConferenceStep.Join: ConferenceAllActive(); break;
                 case EConferenceStep.Split: LeaveConference(); break;
             }
+        }
+
+        internal EHoldStep HoldStepOf(TesiraCallAppearance call) =>
+            IsVoip ? _secondCall.Hold((int)call.CallStatusEnum) : EHoldStep.None;
+
+        internal bool CanFlash(TesiraCallAppearance call) => IsVoip && _secondCall.CanFlash((int)call.CallStatusEnum);
+
+        /// <summary>
+        /// Hold button: holds the call, or takes it back. Taking one back puts another call that is up on hold,
+        /// so the two are only ever heard together once joined.
+        /// </summary>
+        public void PressHold(int appearanceNumber)
+        {
+            var call = Appearance(appearanceNumber);
+            if (call == null) return;
+            var step = HoldStepOf(call);
+            this.LogInformation("Hold pressed on line {line} call {call}: {step}", LineNumber, appearanceNumber, step);
+            if (step == EHoldStep.Hold) call.HoldCall();
+            if (step != EHoldStep.Resume) return;
+            if (call.CallStatusEnum == ECallStatus.ON_HOLD)
+                foreach (var other in Appearances.Where(a => a != call && SecondCallRule.FromState((int)a.CallStatusEnum) == ELineCall.Up))
+                    other.HoldCall();
+            call.ResumeCall();
+        }
+
+        /// <summary>Flash button: sends a hook flash to a call that is up.</summary>
+        public void PressFlash(int appearanceNumber)
+        {
+            var call = Appearance(appearanceNumber);
+            if (call == null || !CanFlash(call)) return;
+            this.LogInformation("Flash pressed on line {line} call {call}", LineNumber, appearanceNumber);
+            call.SendFlash();
         }
 
         /// <summary>

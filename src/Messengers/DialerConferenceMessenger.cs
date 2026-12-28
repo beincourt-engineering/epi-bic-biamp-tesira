@@ -43,6 +43,16 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
             AddAction("/conferenceAll", (id, content) => _line.ConferenceAllActive());
             AddAction("/pressConference", (id, content) => { _line.PressConference(); SendStatus(); });
             AddAction("/pressTransfer", (id, content) => { _line.PressTransfer(); SendStatus(); });
+            AddAction("/pressHold", (id, content) =>
+            {
+                var appearance = GetAppearance(content);
+                if (appearance != null) _line.PressHold(appearance.AppearanceNumber);
+            });
+            AddAction("/pressFlash", (id, content) =>
+            {
+                var appearance = GetAppearance(content);
+                if (appearance != null) _line.PressFlash(appearance.AppearanceNumber);
+            });
             AddAction("/leaveConference", (id, content) => _line.LeaveConference());
 
             AddAction("/conference", (id, content) =>
@@ -94,6 +104,8 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
                         Label = a.Label,
                         InConference = a.InConferenceState,
                         OnHold = a.HoldCallFeedback.BoolValue,
+                        HoldStep = StepName(_line.HoldStepOf(a).ToString()),
+                        CanFlash = _line.CanFlash(a),
                         CallStatus = a.CallStatusEnum.ToString()
                     }).ToList()
                 };
@@ -156,6 +168,14 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
         /// <summary>True when this appearance is on hold.</summary>
         [JsonProperty("onHold")]
         public bool OnHold { get; set; }
+
+        /// <summary>What pressing Hold does now: none, hold or resume.</summary>
+        [JsonProperty("holdStep")]
+        public string HoldStep { get; set; }
+
+        /// <summary>True when a hook flash can be sent to this call.</summary>
+        [JsonProperty("canFlash")]
+        public bool CanFlash { get; set; }
 
         /// <summary>Current call status name for the appearance.</summary>
         [JsonProperty("callStatus", NullValueHandling = NullValueHandling.Ignore)]

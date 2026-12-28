@@ -23,7 +23,7 @@ public class SecondCallRuleTests
     [InlineData(Ringing, Free, EConferenceStep.None)]
     [InlineData(Up, Free, EConferenceStep.AddCall)]
     [InlineData(Free, Up, EConferenceStep.AddCall)]
-    [InlineData(Held, Free, EConferenceStep.Resume)]
+    [InlineData(Held, Free, EConferenceStep.AddCall)]
     [InlineData(Held, Connecting, EConferenceStep.None)]
     [InlineData(Up, Ringing, EConferenceStep.None)]
     [InlineData(Held, Up, EConferenceStep.Join)]
@@ -74,7 +74,51 @@ public class SecondCallRuleTests
         rule.Update(Calls(Held, Up));
         rule.Update(Calls(Held, Free));
         rule.TransferFrom.Should().Be(0);
+        rule.Hold(15).Should().Be(EHoldStep.Resume);
+    }
+
+    [Fact]
+    public void Conference_Offers_Resume_Only_While_A_Second_Call_Is_Being_Added()
+    {
+        var rule = new SecondCallRule();
+        rule.AddingStarted(Calls(Up, Free));
+        rule.Update(Calls(Up, Free));
+        rule.AddingCall.Should().BeTrue("the hold has not been reported yet");
+        rule.Update(Calls(Held, Free));
         rule.Conference(Calls(Held, Free)).Should().Be(EConferenceStep.Resume);
+        rule.Update(Calls(Up, Free));
+        rule.AddingCall.Should().BeFalse("the call was taken back");
+        rule.Conference(Calls(Held, Free)).Should().Be(EConferenceStep.AddCall, "Hold on its own is not adding a call");
+    }
+
+    [Fact]
+    public void Adding_A_Call_From_One_Already_On_Hold_Ends_Once_Joined()
+    {
+        var rule = new SecondCallRule();
+        rule.AddingStarted(Calls(Held, Free));
+        rule.Update(Calls(Held, Up));
+        rule.Conference(Calls(Held, Up)).Should().Be(EConferenceStep.Join);
+        rule.Update(Calls(InConference, InConference));
+        rule.AddingCall.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(3, EHoldStep.None, false)]
+    [InlineData(7, EHoldStep.None, false)]
+    [InlineData(8, EHoldStep.None, false)]
+    [InlineData(13, EHoldStep.Hold, true)]
+    [InlineData(14, EHoldStep.Hold, true)]
+    [InlineData(15, EHoldStep.Resume, false)]
+    [InlineData(17, EHoldStep.Hold, true)]
+    [InlineData(18, EHoldStep.Resume, false)]
+    public void Hold_And_Flash_Follow_The_Call(int state, EHoldStep hold, bool flash)
+    {
+        var rule = new SecondCallRule();
+        rule.Hold(state).Should().Be(hold);
+        rule.CanFlash(state).Should().Be(flash);
+        rule.TransferStarted(1);
+        rule.Hold(state).Should().Be(EHoldStep.None);
+        rule.CanFlash(state).Should().BeFalse();
     }
 
     [Fact]
