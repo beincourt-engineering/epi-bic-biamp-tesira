@@ -232,7 +232,9 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 CallStatusEnum == TesiraDspDialer.ECallStatus.ON_HOLD ||
                 CallStatusEnum == TesiraDspDialer.ECallStatus.WAITING_RING ||
                 CallStatusEnum == TesiraDspDialer.ECallStatus.CONF_ACTIVE ||
-                CallStatusEnum == TesiraDspDialer.ECallStatus.CONF_HOLD)
+                CallStatusEnum == TesiraDspDialer.ECallStatus.CONF_HOLD ||
+                (CallStatusEnum >= TesiraDspDialer.ECallStatus.XFER_INIT &&
+                 CallStatusEnum != TesiraDspDialer.ECallStatus.XFER_InitError))
             {
                 OffHookStatus = true;
                 var cidCmd = _line.IsVoip ? string.Format("cid {0} {1}", _line.LineNumber, AppearanceNumber) : "cid";
@@ -306,6 +308,26 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                     ActiveCall.Status = eCodecCallStatus.Connected;
                     break;
                 case TesiraDspDialer.ECallStatus.CONF_HOLD:
+                    ActiveCall.Status = eCodecCallStatus.OnHold;
+                    break;
+                // The new call of a transfer. Until it is dialed it has no call, so the keypad still types a number.
+                case TesiraDspDialer.ECallStatus.XFER_INIT:
+                case TesiraDspDialer.ECallStatus.XFER_Silent:
+                case TesiraDspDialer.ECallStatus.XFER_ReqDialing:
+                    ActiveCall.Status = eCodecCallStatus.Idle;
+                    break;
+                case TesiraDspDialer.ECallStatus.XFER_Process:
+                case TesiraDspDialer.ECallStatus.XFER_ReplacesProcess:
+                case TesiraDspDialer.ECallStatus.XFER_RingBack:
+                case TesiraDspDialer.ECallStatus.XFER_WAIT:
+                    ActiveCall.Status = eCodecCallStatus.Connecting;
+                    ActiveCall.Direction = eCodecCallDirection.Outgoing;
+                    break;
+                case TesiraDspDialer.ECallStatus.XFER_Active:
+                case TesiraDspDialer.ECallStatus.XFER_Decision:
+                    ActiveCall.Status = eCodecCallStatus.Connected;
+                    break;
+                case TesiraDspDialer.ECallStatus.XFER_OnHold:
                     ActiveCall.Status = eCodecCallStatus.OnHold;
                     break;
                 default:
@@ -479,6 +501,28 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 return;
             }
             _line.SendFullCommand(null, "leaveConf", null, 1, AppearanceNumber);
+        }
+
+        /// <summary>
+        /// Presses a Tesira transfer key on this appearance: on the call being transferred it opens the new
+        /// call, on the new call it completes the transfer. VoIP only.
+        /// </summary>
+        internal void TransferKey(bool blind)
+        {
+            if (!_line.IsVoip) return;
+            _line.SendFullCommand(null, "featureKey",
+                blind ? "FEATURE_KEY_BLIND_TRANSFER" : "FEATURE_KEY_CONSULTATIVE_TRANSFER", 2, AppearanceNumber);
+        }
+
+        /// <summary>
+        /// Sends the number to this appearance whatever its hook state. <see cref="Dial()"/> would hang up an
+        /// appearance that is off hook waiting for a number, as the new call of a transfer is.
+        /// </summary>
+        internal void DialNow(string number)
+        {
+            if (string.IsNullOrEmpty(number)) return;
+            SetDialString(number);
+            _line.SendFullCommand(null, "dial", number, 2, AppearanceNumber);
         }
 
         /// <summary>

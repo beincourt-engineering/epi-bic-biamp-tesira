@@ -295,6 +295,7 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 ? Math.Min(Math.Max(config.Phonebook.EntryCount.Value, 0), MaxSpeedDialEntries)
                 : MaxSpeedDialEntries;
 
+            _blindTransfer = config.BlindTransfer;
             _redialEnable = config.RedialEnable;
             _autoAnswerRingCount = config.AutoAnswerRingCount;
 
@@ -333,6 +334,7 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
         public void OnAppearanceCallStatusChanged(TesiraCallAppearance appearance)
         {
             if (appearance == null) return;
+            _secondCall.Update(LineCalls());
             ConferenceActiveFeedback.FireUpdate();
             ConferenceCountFeedback.FireUpdate();
             
@@ -350,6 +352,70 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 this.LogWarning(ex, "Error sending call status change for appearance {id}", appearance.Key);
             }
         }
+
+        #region Conference and Transfer buttons
+
+        private readonly SecondCallRule _secondCall = new SecondCallRule();
+        private bool _blindTransfer;
+
+        private Dictionary<int, ELineCall> LineCalls() =>
+            Appearances.ToDictionary(a => a.AppearanceNumber, a => SecondCallRule.FromState((int)a.CallStatusEnum));
+
+        /// <summary>What pressing Conference does now.</summary>
+        public EConferenceStep ConferenceStep => IsVoip ? _secondCall.Conference(LineCalls()) : EConferenceStep.None;
+
+        /// <summary>What pressing Transfer does now.</summary>
+        public ETransferStep TransferStep => IsVoip ? _secondCall.Transfer(LineCalls(), _blindTransfer) : ETransferStep.None;
+
+        private TesiraCallAppearance Appearance(int number) => Appearances.FirstOrDefault(a => a.AppearanceNumber == number);
+
+        /// <summary>
+        /// Conference button: holds the call so a second number can be dialed, joins the two calls once both are
+        /// up, splits them again, or takes the held call back when no second call was made.
+        /// </summary>
+        public void PressConference()
+        {
+            var step = ConferenceStep;
+            var call = Appearance(SecondCallRule.Talking(LineCalls()));
+            this.LogInformation("Conference pressed on line {line}: {step}", LineNumber, step);
+            switch (step)
+            {
+                case EConferenceStep.AddCall: call?.HoldCall(); break;
+                case EConferenceStep.Resume: call?.ResumeCall(); break;
+                case EConferenceStep.Join: ConferenceAllActive(); break;
+                case EConferenceStep.Split: LeaveConference(); break;
+            }
+        }
+
+        /// <summary>
+        /// Transfer button: opens a new call for the number to transfer to, completes the transfer once that call
+        /// is up, or drops the new call and takes the first one back.
+        /// </summary>
+        public void PressTransfer()
+        {
+            var step = TransferStep;
+            var calls = LineCalls();
+            this.LogInformation("Transfer pressed on line {line}: {step}", LineNumber, step);
+            switch (step)
+            {
+                case ETransferStep.Start:
+                    var from = SecondCallRule.Talking(calls);
+                    _secondCall.TransferStarted(from);
+                    Appearance(from)?.TransferKey(_blindTransfer);
+                    break;
+                case ETransferStep.Complete:
+                    Appearance(_secondCall.Target(calls))?.TransferKey(_blindTransfer);
+                    break;
+                case ETransferStep.Cancel:
+                    var first = Appearance(_secondCall.TransferFrom);
+                    Appearance(_secondCall.Target(calls))?.End();
+                    _secondCall.TransferEnded();
+                    first?.ResumeCall();
+                    break;
+            }
+        }
+
+        #endregion
 
         #region Conferencing
 
@@ -966,7 +1032,14 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
             // Dial the device-stored speed-dial entry directly by index. This does not depend on the
             // phonebook having been read first - the device dials its own stored number for the entry.
             var entry = index + 1;
-            var appearance = GetAvailableAppearance();
+            var appearance = IsVoip && Appearances.Count > 1
+                ? Appearances.FirstOrDefault(a => a.AppearanceNumber == SecondCallRule.DialOn(LineCalls()))
+                : GetAvailableAppearance();
+            if (appearance == null && Appearances.Count > 1)
+            {
+                this.LogWarning("DialPhonebookEntry ignored - line {line} has no free call appearance", LineNumber);
+                return;
+            }
             var appearanceNumber = appearance != null ? appearance.AppearanceNumber : 1;
 
             EnqueueRawCommand(string.Format("{0} speedDial {1} {2} {3}", InstanceTag1, LineNumber, appearanceNumber, entry));
@@ -1060,6 +1133,20 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
         /// <inheritdoc />
         public override void Dial(string number)
         {
+            // With more than one appearance the number goes to the one waiting for it (a transfer's new call) or
+            // a free one, never to one with a call up: dialing there would hang that call up.
+            if (IsVoip && Appearances.Count > 1)
+            {
+                var target = Appearances.FirstOrDefault(a => a.AppearanceNumber == SecondCallRule.DialOn(LineCalls()));
+                if (target == null || !LineReady)
+                {
+                    this.LogWarning("Dial ignored - line {line} is not ready or has no free call appearance", LineNumber);
+                    return;
+                }
+                target.DialNow(number);
+                return;
+            }
+
             Dial(number, 0);
         }
 

@@ -41,6 +41,8 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
             AddAction("/conferenceStatus", (id, content) => SendStatus(id));
 
             AddAction("/conferenceAll", (id, content) => _line.ConferenceAllActive());
+            AddAction("/pressConference", (id, content) => { _line.PressConference(); SendStatus(); });
+            AddAction("/pressTransfer", (id, content) => { _line.PressTransfer(); SendStatus(); });
             AddAction("/leaveConference", (id, content) => _line.LeaveConference());
 
             AddAction("/conference", (id, content) =>
@@ -74,6 +76,8 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
             }
         }
 
+        private static string StepName(string step) => char.ToLowerInvariant(step[0]) + step.Substring(1);
+
         private void SendStatus(string id = null)
         {
             try
@@ -82,6 +86,8 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
                 {
                     ConferenceActive = _line.ConferenceActive,
                     ConferenceCount = _line.ConferenceCount,
+                    ConferenceStep = StepName(_line.ConferenceStep.ToString()),
+                    TransferStep = StepName(_line.TransferStep.ToString()),
                     Appearances = _line.Appearances.Select(a => new ConferenceAppearanceState
                     {
                         Appearance = a.AppearanceNumber,
@@ -116,6 +122,14 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
         /// <summary>Number of appearances currently part of a local conference.</summary>
         [JsonProperty("conferenceCount", NullValueHandling = NullValueHandling.Ignore)]
         public int? ConferenceCount { get; set; }
+
+        /// <summary>What pressing Conference does now: none, addCall, join, split or resume.</summary>
+        [JsonProperty("conferenceStep", NullValueHandling = NullValueHandling.Ignore)]
+        public string ConferenceStep { get; set; }
+
+        /// <summary>What pressing Transfer does now: none, start, complete or cancel.</summary>
+        [JsonProperty("transferStep", NullValueHandling = NullValueHandling.Ignore)]
+        public string TransferStep { get; set; }
 
         /// <summary>Per-appearance conference state.</summary>
         [JsonProperty("appearances", NullValueHandling = NullValueHandling.Ignore)]

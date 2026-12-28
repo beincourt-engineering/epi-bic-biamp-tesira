@@ -208,6 +208,13 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira
         /// </summary>
         [JsonProperty("callAppearances")]
         public Dictionary<int, TesiraDialerCallAppearanceConfig> CallAppearances { get; set; }
+
+        /// <summary>
+        /// Optional, VoIP only. True: Transfer hands the call over without waiting for the new party to answer
+        /// (Tesira blind transfer). Unset or false: a consultative transfer, completed by pressing Transfer again.
+        /// </summary>
+        [JsonProperty("blindTransfer")]
+        public bool BlindTransfer { get; set; }
     }
 
     /// <summary>
