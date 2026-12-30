@@ -53,6 +53,11 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
                 var appearance = GetAppearance(content);
                 if (appearance != null) _line.PressFlash(appearance.AppearanceNumber);
             });
+            AddAction("/dialCall", (id, content) =>
+            {
+                var number = content?.Value<string>("number");
+                if (!string.IsNullOrEmpty(number)) _line.DialChosen(number, content.Value<int?>("appearance") ?? 0);
+            });
             AddAction("/leaveConference", (id, content) => _line.LeaveConference());
 
             AddAction("/conference", (id, content) =>
@@ -94,6 +99,7 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
             {
                 var message = new DialerConferenceStateMessage
                 {
+                    CanDialCall = true,
                     ConferenceActive = _line.ConferenceActive,
                     ConferenceCount = _line.ConferenceCount,
                     ConferenceStep = StepName(_line.ConferenceStep.ToString()),
@@ -127,6 +133,10 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Messengers
     /// </summary>
     public class DialerConferenceStateMessage : DeviceStateMessageBase
     {
+        /// <summary>Tells the panel it can choose the call to dial on (dialCall); older versions do not send it.</summary>
+        [JsonProperty("canDialCall")]
+        public bool CanDialCall { get; set; }
+
         /// <summary>True when at least one appearance is part of a local conference.</summary>
         [JsonProperty("conferenceActive", NullValueHandling = NullValueHandling.Ignore)]
         public bool? ConferenceActive { get; set; }

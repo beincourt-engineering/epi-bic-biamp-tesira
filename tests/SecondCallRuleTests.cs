@@ -130,6 +130,25 @@ public class SecondCallRuleTests
         SecondCallRule.DialOn(Calls(Held, Up)).Should().Be(0);
     }
 
+    [Fact]
+    public void A_Number_Goes_To_The_Chosen_Call_When_It_Is_Free()
+    {
+        SecondCallRule.DialOn(Calls(Free, Free), 2).Should().Be(2);
+        SecondCallRule.DialOn(Calls(Free, Up), 2).Should().Be(1, "the chosen call is in use");
+        SecondCallRule.DialOn(Calls(AwaitingNumber, Free), 2).Should().Be(1, "a transfer is waiting for its number");
+        SecondCallRule.DialOn(Calls(Free, Free), 7).Should().Be(1, "there is no such call");
+    }
+
+    [Theory]
+    [InlineData(Held, Up, 2)]
+    [InlineData(Up, Held, 1)]
+    [InlineData(Held, Connecting, 2)]
+    [InlineData(InConference, InConference, 1)]
+    [InlineData(Held, Free, 0)]
+    [InlineData(Free, Free, 0)]
+    public void Digits_Go_To_The_Call_Being_Talked_On(ELineCall one, ELineCall two, int expected) =>
+        SecondCallRule.DigitsOn(Calls(one, two)).Should().Be(expected);
+
     [Theory]
     [InlineData(3, Free)]
     [InlineData(8, Ringing)]

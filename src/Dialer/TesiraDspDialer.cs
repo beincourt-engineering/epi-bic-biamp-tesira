@@ -1169,13 +1169,20 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
         }
 
         /// <inheritdoc />
-        public override void Dial(string number)
+        public override void Dial(string number) => DialChosen(number, 0);
+
+        /// <summary>
+        /// Dials on the call chosen on the panel when it is free, else on the first free one.
+        /// </summary>
+        /// <param name="number">Number to dial.</param>
+        /// <param name="chosenAppearance">1-based call appearance number, or 0 for none chosen.</param>
+        public void DialChosen(string number, int chosenAppearance)
         {
             // With more than one appearance the number goes to the one waiting for it (a transfer's new call) or
             // a free one, never to one with a call up: dialing there would hang that call up.
             if (IsVoip && Appearances.Count > 1)
             {
-                var target = Appearances.FirstOrDefault(a => a.AppearanceNumber == SecondCallRule.DialOn(LineCalls()));
+                var target = Appearance(SecondCallRule.DialOn(LineCalls(), chosenAppearance));
                 if (target == null || !LineReady)
                 {
                     this.LogWarning("Dial ignored - line {line} is not ready or has no free call appearance", LineNumber);
@@ -1310,12 +1317,13 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
         }
 
         /// <summary>
-        /// Sends a DTMF digit to the currently off-hook appearance.
+        /// Sends a DTMF digit to the call being talked on, not one on hold.
         /// </summary>
         /// <param name="digit">Digit to send.</param>
         public override void SendDtmf(string digit)
         {
-            var appearance = Appearances.FirstOrDefault(a => a.OffHookStatus) ?? Appearances.FirstOrDefault();
+            var appearance = (IsVoip ? Appearance(SecondCallRule.DigitsOn(LineCalls())) : null)
+                ?? Appearances.FirstOrDefault(a => a.OffHookStatus) ?? Appearances.FirstOrDefault();
             if (appearance != null)
                 appearance.SendDtmf(digit);
         }

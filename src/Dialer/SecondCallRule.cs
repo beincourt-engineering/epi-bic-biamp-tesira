@@ -96,14 +96,33 @@ namespace Pepperdash.Essentials.Plugins.DSP.Biamp.Tesira.Dialer
                 : calls.OrderBy(c => c.Key).Where(c => c.Key != TransferFrom && c.Value != ELineCall.Free).Select(c => c.Key).FirstOrDefault();
 
         /// <summary>
-        /// The appearance a new number goes to: one already waiting for a number, else a free one. 0 when every
-        /// appearance has a call.
+        /// The appearance a new number goes to: one already waiting for a number, else the chosen one if it is free,
+        /// else the first free one. 0 when every appearance has a call.
         /// </summary>
-        public static int DialOn(IDictionary<int, ELineCall> calls)
+        /// <param name="calls">Every appearance of the line, by appearance number.</param>
+        /// <param name="chosen">Appearance picked on the panel; 0 for none.</param>
+        public static int DialOn(IDictionary<int, ELineCall> calls, int chosen = 0)
         {
             var ordered = calls.OrderBy(c => c.Key).ToList();
             var waiting = ordered.Where(c => c.Value == ELineCall.AwaitingNumber).Select(c => c.Key).FirstOrDefault();
-            return waiting != 0 ? waiting : ordered.Where(c => c.Value == ELineCall.Free).Select(c => c.Key).FirstOrDefault();
+            if (waiting != 0) return waiting;
+            if (calls.TryGetValue(chosen, out var state) && state == ELineCall.Free) return chosen;
+            return ordered.Where(c => c.Value == ELineCall.Free).Select(c => c.Key).FirstOrDefault();
+        }
+
+        /// <summary>
+        /// The appearance keypad digits go to during a call: the one being talked on, never one on hold. 0 when no
+        /// call is up.
+        /// </summary>
+        public static int DigitsOn(IDictionary<int, ELineCall> calls)
+        {
+            var ordered = calls.OrderBy(c => c.Key).ToList();
+            foreach (var wanted in new[] { ELineCall.Up, ELineCall.InConference, ELineCall.Connecting })
+            {
+                var found = ordered.Where(c => c.Value == wanted).Select(c => c.Key).FirstOrDefault();
+                if (found != 0) return found;
+            }
+            return 0;
         }
 
         /// <summary>The one appearance with a call up or on hold; 0 when there is none.</summary>
